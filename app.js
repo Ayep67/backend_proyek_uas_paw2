@@ -1,7 +1,7 @@
 require('dotenv').config();
-const mongoose = require('mongoose'); 
 const express = require('express');
 const cors = require('cors');
+const connectDB = require('./config/db');
 
 const logger = require('./middlewares/logger');
 const { notFoundHandler, errorHandler } = require('./middlewares/errorHandler');
@@ -16,24 +16,6 @@ if (!process.env.JWT_SECRET) {
 
 const app = express();
 const PORT = process.env.PORT || 3000;
-let koneksiMongoPromise;
-
-async function hubungkanMongo() {
-  if (mongoose.connection.readyState === 1) return;
-  if (!process.env.DB_URI) {
-    throw new Error('DB_URI belum diisi di environment');
-  }
-
-  if (mongoose.connection.readyState !== 2) {
-    koneksiMongoPromise = mongoose.connect(process.env.DB_URI, { authSource: 'admin' })
-      .catch((err) => {
-        koneksiMongoPromise = undefined;
-        throw err;
-      });
-  }
-
-  await koneksiMongoPromise;
-}
 
 // ---------- Middleware global ----------
 app.use(logger);
@@ -45,14 +27,17 @@ app.use(express.json());
 
 if (process.env.VERCEL) {
   app.use(async (req, res, next) => {
-    await hubungkanMongo();
+    await connectDB();
     next();
   });
 }
 
 // ---------- Route dasar ----------
 app.get('/', (req, res) => {
-  res.send('Server Express.js berjalan!');
+  res.json({
+    message: 'Backend KopiKita berjalan',
+    database: 'connected',
+  });
 });
 
 // ---------- Route per modul ----------
@@ -67,7 +52,7 @@ app.use(errorHandler);
 module.exports = app;
 
 if (require.main === module) {
-  hubungkanMongo()
+  connectDB()
     .then(() => {
       console.log('Terhubung ke MongoDB');
       app.listen(PORT, () => console.log(`Server berjalan di http://localhost:${PORT}`));
