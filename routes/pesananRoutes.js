@@ -7,7 +7,7 @@ const hanyaRole = require('../middlewares/hanyaRole');
 
 router.get('/', pesananController.getAll);
 router.get('/user/:idUser', pesananController.getByUser);
-router.get('/:id', pesananController.getById);
+router.get('/:idPesanan', verifyToken, pesananController.getById);
 // role admin dan customer
 router.post('/', verifyToken, hanyaRole('customer', 'admin'), pesananController.create);
 router.put('/:id', verifyToken, hanyaRole('user', 'admin'), pesananController.update);

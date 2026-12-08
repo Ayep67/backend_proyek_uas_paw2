@@ -199,7 +199,15 @@ exports.getAll = async (req, res) => {
 };
 
 exports.getById = async (req, res) => {
-  const data = await Pesanan.findById(req.params.id)
+  const { idPesanan } = req.params;
+  if (!mongoose.Types.ObjectId.isValid(idPesanan)) {
+    throw errorHttp(400, 'idPesanan tidak valid');
+  }
+
+  const filter = { _id: idPesanan };
+  if (req.user.role !== 'admin') filter.idUser = req.user.id;
+
+  const data = await Pesanan.findOne(filter)
     .populate('idUser', 'nama email noTelp alamat')
     .populate('items.idProduk', 'nama kategori harga');
   if (!data) throw errorHttp(404, 'Data tidak ditemukan');
