@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const http = require('node:http');
 const jwt = require('jsonwebtoken');
 const mongoose = require('mongoose');
+const bcrypt = require('bcrypt');
 
 process.env.JWT_SECRET = process.env.JWT_SECRET || 'test-jwt-secret-key';
 process.env.JWT_EXPIRES_IN = '1h';
@@ -40,7 +41,9 @@ async function requestJson(method, path, { body, token } = {}) {
   const text = await res.text();
   return {
     status: res.status,
-    data: text ? JSON.parse(text) : null,
+    data: text
+      ? res.headers.get('content-type').includes('application/json') ? JSON.parse(text) : text
+      : null,
   };
 }
 
@@ -61,11 +64,41 @@ test.after(async () => {
   }
 });
 
-test('GET / mengembalikan status server dan database', async () => {
+test('GET / menampilkan dokumentasi API dan contoh penggunaan token', async () => {
   const res = await requestJson('GET', '/');
   assert.equal(res.status, 200);
-  assert.equal(res.data.message, 'Backend Kopi berjalan');
-  assert.equal(res.data.database, 'disconnected');
+  assert.match(res.data, /Backend Kopi API/);
+  assert.match(res.data, /Daftar endpoint/);
+  assert.match(res.data, /POST<\/td><td><code>\/auth\/login/);
+  assert.match(res.data, /Authorization: Bearer/);
+  assert.match(res.data, /POST<\/td><td><code>\/pesanan/);
+});
+
+test('POST /auth/login mengembalikan JWT yang dapat dipakai pada endpoint terlindungi', async (t) => {
+  const id = new mongoose.Types.ObjectId();
+  const user = {
+    _id: id,
+    nama: 'Budi',
+    email: 'budi@example.com',
+    password: 'hashed-password',
+    noTelp: '08123456789',
+    alamat: 'Jl. Merdeka',
+    role: 'customer',
+  };
+  t.mock.method(User, 'findOne', () => ({ select: async () => user }));
+  t.mock.method(bcrypt, 'compare', async () => true);
+  t.mock.method(User, 'findById', async () => user);
+
+  const login = await requestJson('POST', '/auth/login', {
+    body: { email: user.email, password: 'password123' },
+  });
+  assert.equal(login.status, 200);
+  assert.equal(typeof login.data.token, 'string');
+  assert.equal(jwt.verify(login.data.token, process.env.JWT_SECRET).id, id.toString());
+
+  const me = await requestJson('GET', '/auth/me', { token: login.data.token });
+  assert.equal(me.status, 200);
+  assert.equal(me.data.email, user.email);
 });
 
 test('Error handler menangani duplicate key (11000), ValidationError, dan CastError', () => {
