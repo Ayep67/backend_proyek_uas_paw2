@@ -1,4 +1,11 @@
+const crypto = require('crypto');
 const mongoose = require('mongoose');
+
+function buatIdPesanan() {
+  const tanggal = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+  const acak = crypto.randomBytes(3).toString('hex').toUpperCase();
+  return `PES-${tanggal}-${acak}`;
+}
 
 const pesananItemSchema = new mongoose.Schema({
   idProduk: { type: mongoose.Schema.Types.ObjectId, ref: 'Produk', required: true },
@@ -9,6 +16,14 @@ const pesananItemSchema = new mongoose.Schema({
 }, { _id: false });
 
 const pesananSchema = new mongoose.Schema({
+  idPesanan: {
+    type: String,
+    required: true,
+    unique: true,
+    index: true,
+    immutable: true,
+    default: buatIdPesanan,
+  },
   idUser: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true, index: true },
   namaUser: { type: String, required: true, lowercase: true },
   items: { type: [pesananItemSchema], required: true, validate: v => v.length > 0 },

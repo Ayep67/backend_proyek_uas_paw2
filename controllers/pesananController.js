@@ -6,8 +6,10 @@ const { validasiObjectId, escapeRegex, angkaAman } = require('../utils/validasi'
 
 const LIMIT_DEFAULT = 10;
 const LIMIT_MAKS = 50;
-const FIELD_SORT = ['idUser', 'namaUser', 'createdAt'];
+const POLA_ID_PESANAN = /^PES-\d{8}-[A-F0-9]{6}$/i;
+const FIELD_SORT = ['idPesanan', 'idUser', 'namaUser', 'createdAt'];
 const FIELD_BOLEH_DIPILIH = [
+  'idPesanan',
   'idUser',
   'namaUser',
   'items',
@@ -21,6 +23,16 @@ const FIELD_BOLEH_DIPILIH = [
   'status',
   'createdAt',
 ];
+
+function validasiIdAtauKodePesanan(nilai) {
+  if (mongoose.Types.ObjectId.isValid(nilai)) {
+    return { tipe: 'objectId', nilai };
+  }
+  if (typeof nilai === 'string' && POLA_ID_PESANAN.test(nilai.trim())) {
+    return { tipe: 'idPesanan', nilai: nilai.trim().toUpperCase() };
+  }
+  throw errorHttp(400, 'idPesanan tidak valid');
+}
 
 function nilaiUang(nilai, field) {
   const angka = typeof nilai === 'string' && nilai.trim() !== '' ? Number(nilai) : nilai;
@@ -262,10 +274,11 @@ exports.getAll = async (req, res) => {
 };
 
 exports.getById = async (req, res) => {
-  const { idPesanan } = req.params;
-  validasiObjectId(idPesanan, 'idPesanan');
+  const target = validasiIdAtauKodePesanan(req.params.idPesanan);
 
-  const filter = { _id: idPesanan };
+  const filter = target.tipe === 'objectId'
+    ? { _id: target.nilai }
+    : { idPesanan: target.nilai };
   if (req.user.role !== 'admin') filter.idUser = req.user.id;
 
   const data = await Pesanan.findOne(filter)
@@ -290,12 +303,14 @@ exports.getByUser = async (req, res) => {
 };
 
 exports.update = async (req, res) => {
-  validasiObjectId(req.params.id, 'idPesanan');
+  const target = validasiIdAtauKodePesanan(req.params.id);
   if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) {
     throw errorHttp(400, 'Body pesanan harus berupa object JSON');
   }
 
-  const pesanan = await Pesanan.findById(req.params.id);
+  const pesanan = target.tipe === 'objectId'
+    ? await Pesanan.findById(target.nilai)
+    : await Pesanan.findOne({ idPesanan: target.nilai });
   if (!pesanan) throw errorHttp(404, 'Data tidak ditemukan');
 
   const isAdmin = req.user.role === 'admin';
@@ -365,11 +380,17 @@ exports.update = async (req, res) => {
 
   await kurangiStok(tambahanStok);
   try {
-    const data = await Pesanan.findByIdAndUpdate(
-      req.params.id,
-      updateQuery,
-      { returnDocument: 'after', runValidators: true }
-    );
+    const data = target.tipe === 'objectId'
+      ? await Pesanan.findByIdAndUpdate(
+        target.nilai,
+        updateQuery,
+        { returnDocument: 'after', runValidators: true }
+      )
+      : await Pesanan.findOneAndUpdate(
+        { idPesanan: target.nilai },
+        updateQuery,
+        { returnDocument: 'after', runValidators: true }
+      );
     await kembalikanStok(pengembalianStok);
     res.json(data);
   } catch (err) {
@@ -379,8 +400,10 @@ exports.update = async (req, res) => {
 };
 
 exports.remove = async (req, res) => {
-  validasiObjectId(req.params.id, 'idPesanan');
-  const data = await Pesanan.findByIdAndDelete(req.params.id);
+  const target = validasiIdAtauKodePesanan(req.params.id);
+  const data = target.tipe === 'objectId'
+    ? await Pesanan.findByIdAndDelete(target.nilai)
+    : await Pesanan.findOneAndDelete({ idPesanan: target.nilai });
   if (!data) throw errorHttp(404, 'Data tidak ditemukan');
 
   if (data.status !== 'Selesai') {

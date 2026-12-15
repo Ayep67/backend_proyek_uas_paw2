@@ -64,7 +64,7 @@ test.after(async () => {
 test('GET / mengembalikan status server dan database', async () => {
   const res = await requestJson('GET', '/');
   assert.equal(res.status, 200);
-  assert.equal(res.data.message, 'Backend KopiKita berjalan');
+  assert.equal(res.data.message, 'Backend Kopi berjalan');
   assert.equal(res.data.database, 'disconnected');
 });
 
@@ -333,4 +333,53 @@ test('PUT /pesanan/:id: role customer boleh ubah pesanan Diproses miliknya tapi 
   });
   assert.equal(customerUbahAlamat.status, 200);
   assert.equal(customerUbahAlamat.data.alamat, 'Jl. Baru No. 2');
+});
+
+test('Model Pesanan otomatis membuat idPesanan dan endpoint menerima kode idPesanan', async (t) => {
+  const doc = new Pesanan({
+    idUser: new mongoose.Types.ObjectId(),
+    namaUser: 'Budi',
+    items: [{
+      idProduk: new mongoose.Types.ObjectId(),
+      namaProduk: 'Kopi Susu',
+      harga: 20000,
+      jumlah: 1,
+    }],
+    subtotal: 20000,
+    biayaPengiriman: 0,
+    total: 20000,
+    metodeAntar: 'pickup',
+    metodePembayaran: 'bank',
+  });
+  assert.match(doc.idPesanan, /^PES-\d{8}-[A-F0-9]{6}$/);
+  assert.equal(Pesanan.schema.path('idPesanan').options.unique, true);
+  assert.equal(Pesanan.schema.path('idPesanan').options.immutable, true);
+
+  const idAdmin = new mongoose.Types.ObjectId().toString();
+  const tokenAdmin = buatToken({ id: idAdmin, nama: 'Admin', role: 'admin' });
+
+  const invalid = await requestJson('GET', '/pesanan/kode-ngawur', { token: tokenAdmin });
+  assert.equal(invalid.status, 400);
+
+  let filterDipakai = null;
+  t.mock.method(Pesanan, 'findOne', (filter) => {
+    filterDipakai = filter;
+    const q = {
+      populate: () => q,
+      then: (resolve) => resolve({
+        toObject: () => ({
+          idPesanan: doc.idPesanan,
+          subtotal: 20000,
+          biayaPengiriman: 0,
+        }),
+      }),
+    };
+    return q;
+  });
+
+  const byKode = await requestJson('GET', `/pesanan/${doc.idPesanan.toLowerCase()}`, {
+    token: tokenAdmin,
+  });
+  assert.equal(byKode.status, 200);
+  assert.deepEqual(filterDipakai, { idPesanan: doc.idPesanan });
 });
