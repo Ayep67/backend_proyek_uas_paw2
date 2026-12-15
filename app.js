@@ -41,7 +41,7 @@ if (process.env.VERCEL) {
 // ---------- Route dasar ----------
 app.get('/', (req, res) => {
   res.json({
-    message: 'Backend KopiKita berjalan',
+    message: 'Backend Kopi berjalan',
     database: mongoose.connection.readyState === 1 ? 'connected' : 'disconnected',
   });
 });
