@@ -2,6 +2,7 @@ const Pesanan = require('../models/pesananModel');
 const Produk = require('../models/produkModel');
 const mongoose = require('mongoose');
 const { errorHttp } = require('../middlewares/errorHandler');
+const { validasiObjectId, escapeRegex, angkaAman } = require('../utils/validasi');
 
 const LIMIT_DEFAULT = 10;
 const LIMIT_MAKS = 50;
@@ -20,13 +21,6 @@ const FIELD_BOLEH_DIPILIH = [
   'status',
   'createdAt',
 ];
-
-// Mengubah bilangan dari query string menjadi bilangan bulat yang aman
-function angkaAman(nilai, bawaan, min, maks) {
-  const n = parseInt(nilai, 10);
-  if (Number.isNaN(n)) return bawaan;
-  return Math.min(Math.max(n, min), maks);
-}
 
 function nilaiUang(nilai, field) {
   const angka = typeof nilai === 'string' && nilai.trim() !== '' ? Number(nilai) : nilai;
@@ -65,7 +59,59 @@ function biayaDariBody(body) {
     : body.biayaPengiriman;
 }
 
-async function buatItemsPesanan(items) {
+function hitungKebutuhanStok(items) {
+  const kebutuhan = new Map();
+  for (const item of items) {
+    const id = String(item.idProduk);
+    kebutuhan.set(id, (kebutuhan.get(id) || 0) + item.jumlah);
+  }
+  return kebutuhan;
+}
+
+function validasiPengirimanDanPembayaran({ metodeAntar, alamat, metodePembayaran, eWallet }) {
+  const alamatTrim = typeof alamat === 'string' ? alamat.trim() : '';
+  if (metodeAntar === 'delivery' && !alamatTrim) {
+    throw errorHttp(400, 'alamat wajib diisi untuk metode antar delivery');
+  }
+  if (metodePembayaran === 'ewallet' && !eWallet) {
+    throw errorHttp(400, 'eWallet wajib dipilih untuk metode pembayaran ewallet');
+  }
+  return {
+    alamat: alamatTrim,
+    eWallet: metodePembayaran === 'ewallet' ? eWallet : undefined,
+  };
+}
+
+async function kembalikanStok(kebutuhanStok) {
+  for (const [idProduk, jumlah] of kebutuhanStok.entries()) {
+    if (jumlah > 0) {
+      await Produk.findByIdAndUpdate(idProduk, { $inc: { stok: jumlah } });
+    }
+  }
+}
+
+async function kurangiStok(kebutuhanStok) {
+  const sudahDikurangi = new Map();
+  try {
+    for (const [idProduk, jumlah] of kebutuhanStok.entries()) {
+      if (jumlah <= 0) continue;
+      const updated = await Produk.findOneAndUpdate(
+        { _id: idProduk, stok: { $gte: jumlah } },
+        { $inc: { stok: -jumlah } },
+        { returnDocument: 'after' }
+      );
+      if (!updated) {
+        throw errorHttp(400, `Stok produk tidak mencukupi: ${idProduk}`);
+      }
+      sudahDikurangi.set(idProduk, jumlah);
+    }
+  } catch (err) {
+    await kembalikanStok(sudahDikurangi);
+    throw err;
+  }
+}
+
+async function buatItemsPesanan(items, stokLamaMap = new Map()) {
   if (!Array.isArray(items) || items.length === 0) {
     throw errorHttp(400, 'items harus berupa array dan tidak boleh kosong');
   }
@@ -78,9 +124,7 @@ async function buatItemsPesanan(items) {
     if (!item.idProduk) {
       throw errorHttp(400, 'Setiap items wajib memiliki idProduk');
     }
-    if (!mongoose.Types.ObjectId.isValid(item.idProduk)) {
-      throw errorHttp(400, 'idProduk tidak valid');
-    }
+    validasiObjectId(item.idProduk, 'idProduk');
     idProdukList.push(String(item.idProduk));
   }
 
@@ -112,7 +156,16 @@ async function buatItemsPesanan(items) {
     };
   });
 
-  return { itemsPesanan, subtotal };
+  const kebutuhanStok = hitungKebutuhanStok(itemsPesanan);
+  for (const [idProduk, jumlahBaru] of kebutuhanStok.entries()) {
+    const produk = produkMap.get(idProduk);
+    const stokTersedia = produk.stok + (stokLamaMap.get(idProduk) || 0);
+    if (stokTersedia < jumlahBaru) {
+      throw errorHttp(400, `Stok produk ${produk.nama} tidak mencukupi (tersedia ${stokTersedia})`);
+    }
+  }
+
+  return { itemsPesanan, subtotal, kebutuhanStok };
 }
 
 exports.create = async (req, res) => {
@@ -123,44 +176,55 @@ exports.create = async (req, res) => {
     throw errorHttp(400, 'Status pesanan ditentukan otomatis saat pesanan dibuat');
   }
 
-  const { itemsPesanan, subtotal } = await buatItemsPesanan(req.body.items);
+  const { itemsPesanan, subtotal, kebutuhanStok } = await buatItemsPesanan(req.body.items);
   const biayaInput = biayaDariBody(req.body);
   const rincian = hitungRincianPesanan(
     subtotal,
     biayaInput === undefined ? 0 : biayaInput
   );
-
-  const pesanan = await Pesanan.create({
-    idUser: req.user.id,
-    namaUser: req.user.nama,
-    items: itemsPesanan,
-    ...rincian,
+  const { alamat, eWallet } = validasiPengirimanDanPembayaran({
     metodeAntar: req.body.metodeAntar,
     alamat: req.body.alamat || req.user.alamat,
     metodePembayaran: req.body.metodePembayaran,
     eWallet: req.body.eWallet,
   });
-  res.status(201).json(pesanan);
+
+  await kurangiStok(kebutuhanStok);
+  try {
+    const pesanan = await Pesanan.create({
+      idUser: req.user.id,
+      namaUser: req.user.nama,
+      items: itemsPesanan,
+      ...rincian,
+      metodeAntar: req.body.metodeAntar,
+      alamat,
+      metodePembayaran: req.body.metodePembayaran,
+      eWallet,
+    });
+    res.status(201).json(pesanan);
+  } catch (err) {
+    await kembalikanStok(kebutuhanStok);
+    throw err;
+  }
 };
 
 exports.getAll = async (req, res) => {
   const filter = {};
   if (req.query.namaUser) {
-    filter.namaUser = { $regex: String(req.query.namaUser), $options: 'i' };
+    filter.namaUser = { $regex: escapeRegex(req.query.namaUser), $options: 'i' };
   }
   if (req.query.produk) {
     const produk = String(req.query.produk);
     if (mongoose.Types.ObjectId.isValid(produk)) {
       filter['items.idProduk'] = produk;
     } else {
-      filter['items.namaProduk'] = { $regex: produk, $options: 'i' };
+      filter['items.namaProduk'] = { $regex: escapeRegex(produk), $options: 'i' };
     }
   }
 
   const page = angkaAman(req.query.page, 1, 1, Number.MAX_SAFE_INTEGER);
   const limit = angkaAman(req.query.limit, LIMIT_DEFAULT, 1, LIMIT_MAKS);
 
-  // Sorting: ?sort=nama (naik) atau ?sort=-nama (turun). Bawaan: terbaru dulu
   const sortParam = String(req.query.sort || '-createdAt');
   const arah = sortParam.startsWith('-') ? -1 : 1;
   const sortField = sortParam.replace(/^-/, '');
@@ -168,7 +232,6 @@ exports.getAll = async (req, res) => {
     throw errorHttp(400, `sort hanya boleh: ${FIELD_SORT.join(', ')}`);
   }
 
-  // Projection: ?fields=namaUser,alamat,status
   let select = '';
   if (req.query.fields) {
     const fields = String(req.query.fields).split(',').map((f) => f.trim());
@@ -200,9 +263,7 @@ exports.getAll = async (req, res) => {
 
 exports.getById = async (req, res) => {
   const { idPesanan } = req.params;
-  if (!mongoose.Types.ObjectId.isValid(idPesanan)) {
-    throw errorHttp(400, 'idPesanan tidak valid');
-  }
+  validasiObjectId(idPesanan, 'idPesanan');
 
   const filter = { _id: idPesanan };
   if (req.user.role !== 'admin') filter.idUser = req.user.id;
@@ -215,13 +276,21 @@ exports.getById = async (req, res) => {
 };
 
 exports.getByUser = async (req, res) => {
-  const data = await Pesanan.find({ idUser: req.params.idUser })
+  const { idUser } = req.params;
+  validasiObjectId(idUser, 'idUser');
+
+  if (req.user.role !== 'admin' && String(req.user.id) !== String(idUser)) {
+    throw errorHttp(403, 'Akses ditolak: Anda hanya dapat melihat pesanan milik sendiri');
+  }
+
+  const data = await Pesanan.find({ idUser })
     .populate('idUser', 'nama email noTelp alamat')
     .populate('items.idProduk', 'nama kategori harga');
   res.json(data.map(tampilkanDenganTotal));
 };
 
 exports.update = async (req, res) => {
+  validasiObjectId(req.params.id, 'idPesanan');
   if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) {
     throw errorHttp(400, 'Body pesanan harus berupa object JSON');
   }
@@ -229,33 +298,93 @@ exports.update = async (req, res) => {
   const pesanan = await Pesanan.findById(req.params.id);
   if (!pesanan) throw errorHttp(404, 'Data tidak ditemukan');
 
-  let itemsUpdate;
-  let subtotalInput = pesanan.subtotal;
-  if (req.body.items !== undefined) {
-    const hasilItems = await buatItemsPesanan(req.body.items);
-    itemsUpdate = hasilItems.itemsPesanan;
-    subtotalInput = hasilItems.subtotal;
+  const isAdmin = req.user.role === 'admin';
+  if (!isAdmin) {
+    if (String(pesanan.idUser) !== String(req.user.id)) {
+      throw errorHttp(403, 'Akses ditolak: Anda hanya dapat mengubah pesanan milik sendiri');
+    }
+    if (req.body.status !== undefined) {
+      throw errorHttp(403, 'Hanya admin yang dapat mengubah status pesanan');
+    }
+    if (pesanan.status !== 'Diproses') {
+      throw errorHttp(400, 'Pesanan yang sudah diproses tidak dapat diubah');
+    }
   }
+
+  const perubahan = {};
+  for (const field of ['metodeAntar', 'alamat', 'metodePembayaran', 'eWallet']) {
+    if (req.body[field] !== undefined) perubahan[field] = req.body[field];
+  }
+  if (isAdmin && req.body.status !== undefined) {
+    perubahan.status = req.body.status;
+  }
+
+  const hasilValidasi = validasiPengirimanDanPembayaran({
+    metodeAntar: perubahan.metodeAntar ?? pesanan.metodeAntar,
+    alamat: perubahan.alamat ?? pesanan.alamat,
+    metodePembayaran: perubahan.metodePembayaran ?? pesanan.metodePembayaran,
+    eWallet: perubahan.eWallet ?? pesanan.eWallet,
+  });
+  perubahan.alamat = hasilValidasi.alamat;
+
+  const updateQuery = { $set: perubahan };
+  if (hasilValidasi.eWallet !== undefined) {
+    perubahan.eWallet = hasilValidasi.eWallet;
+  } else {
+    delete perubahan.eWallet;
+    updateQuery.$unset = { eWallet: 1 };
+  }
+
+  const stokLama = hitungKebutuhanStok(pesanan.items);
+  const tambahanStok = new Map();
+  const pengembalianStok = new Map();
+  let subtotalInput = pesanan.subtotal;
+
+  if (req.body.items !== undefined) {
+    const hasilItems = await buatItemsPesanan(req.body.items, stokLama);
+    perubahan.items = hasilItems.itemsPesanan;
+    subtotalInput = hasilItems.subtotal;
+
+    const semuaId = new Set([...stokLama.keys(), ...hasilItems.kebutuhanStok.keys()]);
+    for (const idProduk of semuaId) {
+      const selisih = (hasilItems.kebutuhanStok.get(idProduk) || 0) - (stokLama.get(idProduk) || 0);
+      if (selisih > 0) tambahanStok.set(idProduk, selisih);
+      if (selisih < 0) pengembalianStok.set(idProduk, -selisih);
+    }
+  }
+
   const biayaInput = biayaDariBody(req.body);
   const biayaPengirimanInput = biayaInput === undefined ? pesanan.biayaPengiriman : biayaInput;
   const { subtotal, biayaPengiriman, total } = hitungRincianPesanan(
     subtotalInput,
     biayaPengirimanInput
   );
-  const perubahan = { ...req.body, subtotal, biayaPengiriman, total };
-  if (itemsUpdate) perubahan.items = itemsUpdate;
-  delete perubahan.biayapengiriman;
+  perubahan.subtotal = subtotal;
+  perubahan.biayaPengiriman = biayaPengiriman;
+  perubahan.total = total;
 
-  const data = await Pesanan.findByIdAndUpdate(
-    req.params.id,
-    perubahan,
-    { returnDocument: 'after', runValidators: true }
-  );
-  res.json(data);
+  await kurangiStok(tambahanStok);
+  try {
+    const data = await Pesanan.findByIdAndUpdate(
+      req.params.id,
+      updateQuery,
+      { returnDocument: 'after', runValidators: true }
+    );
+    await kembalikanStok(pengembalianStok);
+    res.json(data);
+  } catch (err) {
+    await kembalikanStok(tambahanStok);
+    throw err;
+  }
 };
 
 exports.remove = async (req, res) => {
+  validasiObjectId(req.params.id, 'idPesanan');
   const data = await Pesanan.findByIdAndDelete(req.params.id);
   if (!data) throw errorHttp(404, 'Data tidak ditemukan');
+
+  if (data.status !== 'Selesai') {
+    await kembalikanStok(hitungKebutuhanStok(data.items));
+  }
   res.status(204).send();
 };

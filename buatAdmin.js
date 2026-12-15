@@ -12,7 +12,11 @@ async function main() {
   if (!nama || !email || !password || password.length < 8 || Buffer.byteLength(password) > 72) {
     throw new Error('Pakai: npm run buat-admin -- <nama> <email> <password 8-72 byte>');
   }
-  await mongoose.connect(process.env.DB_URI, { authSource: 'admin' });
+  const dbUri = process.env.DB_URI || process.env.MONGODB_URI;
+  if (!dbUri) {
+    throw new Error('DB_URI belum dikonfigurasi');
+  }
+  await mongoose.connect(dbUri, { authSource: 'admin' });
 
   const hashed = await bcrypt.hash(password, 10);
   let user = await User.findOne({ email });

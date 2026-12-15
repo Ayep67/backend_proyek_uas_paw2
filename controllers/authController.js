@@ -6,15 +6,19 @@ const { errorHttp } = require('../middlewares/errorHandler');
 const SALT_ROUNDS = 10;
 const PASSWORD_MIN = 8;
 const PASSWORD_MAKS_BYTE = 72; // batas bcrypt: karakter setelah byte ke-72 diabaikan
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 exports.register = async (req, res) => {
+  if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) {
+    throw errorHttp(400, 'Body request harus berupa object JSON');
+  }
   const { nama, email, password, noTelp = '', alamat = '' } = req.body;
 
   if (typeof nama !== 'string' || !nama.trim()) {
     throw errorHttp(400, 'Nama wajib diisi');
   }
-  if (typeof email !== 'string' || !email.trim()) {
-    throw errorHttp(400, 'Email wajib diisi');
+  if (typeof email !== 'string' || !EMAIL_REGEX.test(email.trim())) {
+    throw errorHttp(400, 'Format email tidak valid');
   }
 
   if (typeof password !== 'string' || password.length < PASSWORD_MIN) {
@@ -49,6 +53,9 @@ exports.register = async (req, res) => {
 };
 
 exports.login = async (req, res) => {
+  if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) {
+    throw errorHttp(400, 'Body request harus berupa object JSON');
+  }
   const { email, password } = req.body;
 
   // Harus berupa teks: mencegah objek seperti { "$ne": null } masuk ke kueri

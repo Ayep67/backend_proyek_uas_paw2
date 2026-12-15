@@ -1,6 +1,7 @@
 require('dotenv').config();
 const express = require('express');
 const cors = require('cors');
+const mongoose = require('mongoose');
 const connectDB = require('./config/db');
 
 const logger = require('./middlewares/logger');
@@ -17,10 +18,15 @@ if (!process.env.JWT_SECRET) {
 const app = express();
 const PORT = process.env.PORT || 3000;
 
+const corsOrigins = (process.env.CORS_ORIGIN || '')
+  .split(',')
+  .map((item) => item.trim())
+  .filter(Boolean);
+
 // ---------- Middleware global ----------
 app.use(logger);
 app.use(cors({
-  origin: process.env.CORS_ORIGIN,
+  origin: corsOrigins.length === 0 ? '*' : corsOrigins.length === 1 ? corsOrigins[0] : corsOrigins,
   methods: ['GET', 'POST', 'PUT', 'DELETE'],
 }));
 app.use(express.json());
@@ -36,7 +42,7 @@ if (process.env.VERCEL) {
 app.get('/', (req, res) => {
   res.json({
     message: 'Backend KopiKita berjalan',
-    database: 'connected',
+    database: mongoose.connection.readyState === 1 ? 'connected' : 'disconnected',
   });
 });
 

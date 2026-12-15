@@ -10,7 +10,8 @@ if (!cached) {
 }
 
 async function connectDB() {
-    if (!process.env.DB_URI) {
+    const dbUri = process.env.DB_URI || process.env.MONGODB_URI;
+    if (!dbUri) {
         throw new Error('DB_URI belum dikonfigurasi');
     }
 
@@ -18,7 +19,7 @@ async function connectDB() {
     if (mongoose.connection.readyState !== 2) cached.promise = null;
 
     if (!cached.promise) {
-        cached.promise = mongoose.connect(process.env.DB_URI, { authSource: 'admin' })
+        cached.promise = mongoose.connect(dbUri, { authSource: 'admin' })
             .catch((error) => {
                 cached.promise = null;
                 throw error;
